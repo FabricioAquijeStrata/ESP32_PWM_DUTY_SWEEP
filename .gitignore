@@ -1,0 +1,10 @@
+# PlatformIO
+.pio/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# IDE / local
+.vscode/
+.claude/settings.local.json

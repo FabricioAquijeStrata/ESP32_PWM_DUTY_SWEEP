@@ -1,0 +1,3 @@
+# Python dependencies for the Duty Sweep Builder GUI.
+# Tkinter ships with CPython; only the serial link needs a package.
+pyserial>=3.5
