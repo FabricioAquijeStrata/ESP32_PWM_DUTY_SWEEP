@@ -98,10 +98,14 @@ ESP32 GPIO 18 ──> [level shifter / buffer @ 5V] ──> joystick PWM input
   firmware rejects those.
 
 ### About frequency & resolution
-The duty resolution is chosen automatically: the firmware uses the highest LEDC
-resolution (up to 17-bit) that the selected frequency allows. Across 100–5000 Hz
-this stays at 13-bit or better, so 1% duty steps are always clean. You don't set
-this — `Status` reports it.
+The duty resolution is chosen automatically for *frequency accuracy*: the firmware
+uses the highest LEDC resolution (10–17-bit) that still lands the carrier on the
+frequency you asked for. The LEDC divider has limited granularity, so maxing out
+the resolution can be off by ~1 Hz (e.g. 500 Hz at 17-bit actually emits 499 Hz);
+the firmware backs off one bit when that gets the carrier on target (500 Hz runs
+at 16-bit and reads a true 500 Hz). Across 100–5000 Hz the resolution stays
+≥ 10-bit, so 1% duty steps are always clean. You don't set this — `Status` reports
+both the resolution and the **actual** emitted carrier.
 
 ---
 

@@ -42,16 +42,43 @@ SweepController::SweepController(uint8_t gpioPin, float dutyMin, float dutyMax,
       lastStepMs_(0),
       attached_(false) {}
 
-// Highest resolution (bits) such that 2^bits <= LEDC_CLK_HZ / freq, clamped to
-// the [RES_BITS_MIN, RES_BITS_MAX] window. Mirrors the note in the header.
+// Frequency the LEDC hardware actually emits for (freqHz, bits). The timer
+// divider is Q10.8: divider = N/256 with the integer part in [1, 1023], so the
+// register value N lives in [256, 2^18 - 1]. N is the requested divider rounded
+// to the nearest 1/256 (round-half-up, matching the IDF), then clamped: too-low
+// N (resolution too high for this frequency) saturates at 256 (divider 1.0),
+// which reads back as a large error and is rejected by computeResolution().
+double SweepController::achievableFreq(uint32_t freqHz, uint8_t bits) {
+  if (freqHz == 0) freqHz = 1;
+  double ideal = (double)LEDC_CLK_HZ * 256.0 / ((double)freqHz * (double)(1UL << bits));
+  long n = (long)(ideal + 0.5);                  // round half up (positive only)
+  if (n < 256)             n = 256;              // divider >= 1.0
+  if (n > (long)((1UL << 18) - 1)) n = (1UL << 18) - 1; // 10-bit integer part cap
+  return (double)LEDC_CLK_HZ * 256.0 / ((double)n * (double)(1UL << bits));
+}
+
+// Pick the resolution (bits) for a carrier. Maximizing bits alone misses the
+// requested frequency when the Q10.8 divider can't represent it (see header);
+// instead we find the smallest frequency error any resolution can achieve, then
+// take the HIGHEST resolution within RES_FREQ_TOL_HZ of it. This keeps full duty
+// resolution where the carrier is already exact (e.g. 440 Hz stays 17-bit) and
+// drops one bit only where it buys an on-target frequency (500 Hz -> 16-bit).
 uint8_t SweepController::computeResolution(uint32_t freqHz) {
   if (freqHz == 0) freqHz = 1;
-  uint32_t maxCounts = LEDC_CLK_HZ / freqHz;
-  uint8_t bits = RES_BITS_MIN;
-  while (bits < RES_BITS_MAX && (1UL << (bits + 1)) <= maxCounts) {
-    bits++;
+
+  double bestErr = 1e30;
+  for (uint8_t b = RES_BITS_MIN; b <= RES_BITS_MAX; ++b) {
+    double e = fabs(achievableFreq(freqHz, b) - (double)freqHz);
+    if (e < bestErr) bestErr = e;
   }
-  return bits;
+
+  uint8_t chosen = RES_BITS_MIN;
+  for (uint8_t b = RES_BITS_MIN; b <= RES_BITS_MAX; ++b) {
+    if (fabs(achievableFreq(freqHz, b) - (double)freqHz) <= bestErr + RES_FREQ_TOL_HZ) {
+      chosen = b;
+    }
+  }
+  return chosen;
 }
 
 void SweepController::begin() {
@@ -296,7 +323,8 @@ void SweepController::printStatus(Stream& out) const {
   out.println(F("---- Duty Sweep status ----"));
   out.printf("  mode       : %s sweep\r\n", modeName(mode_));
   out.printf("  state      : %s\r\n", stateName(state_));
-  out.printf("  carrier    : %lu Hz (live)\r\n", (unsigned long)currentFreq_);
+  out.printf("  carrier    : %lu Hz set, %.2f Hz actual (live)\r\n",
+             (unsigned long)currentFreq_, achievableFreq(currentFreq_, resBits_));
   out.printf("  resolution : %u-bit (%lu max counts)\r\n",
              resBits_, (unsigned long)maxDutyCounts());
   out.printf("  gpioPin    : %u\r\n", gpioPin_);

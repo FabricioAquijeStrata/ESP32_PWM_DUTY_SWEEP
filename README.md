@@ -100,23 +100,33 @@ defaults: `fmin=200`, `fmax=2000`, `fstep=50`, `duty=50%`.) Output starts
 ## Carrier frequency / resolution choice
 
 - **Carrier: 500 Hz default, adjustable 100–5000 Hz** via `set freq`.
-- **Duty resolution: auto-selected** — the firmware picks the *highest* LEDC
-  resolution (capped at 17-bit) that the chosen frequency still allows:
+- **Duty resolution: auto-selected for frequency accuracy** — the firmware picks
+  the *highest* LEDC resolution (10–17 bits) that still lands the carrier on the
+  requested frequency:
 
-  > LEDC divides an 80 MHz source clock, giving `80e6 / freq` available counts.
-  > The resolution must satisfy `2^bits ≤ counts`, clamped to 10–17 bits.
+  > LEDC derives the carrier from an 80 MHz clock through a **Q10.8 fractional
+  > divider** (8 fractional bits) and a `2^bits` counter:
+  > `freq = 80e6 / (divider × 2^bits)`. Because the divider granularity is only
+  > 1/256, maxing out the resolution can *miss* the target: at 17-bit, 500 Hz
+  > wants divider 312.5, rounds to 313, and emits **499 Hz**. The firmware
+  > instead takes the highest resolution whose achievable frequency is within
+  > **0.5 Hz** of the best the 10–17 bit window can reach — so 500 Hz drops to
+  > 16-bit, where the divider is exactly 625/256 and the scope reads a true
+  > **500 Hz**.
 
-  | Frequency | Auto resolution | Counts / 1% duty |
-  |-----------|-----------------|------------------|
-  | 100 Hz    | 17-bit          | ~1310            |
-  | 500 Hz    | 17-bit          | ~1310            |
-  | 1000 Hz   | 16-bit          | ~655             |
-  | 2500 Hz   | 14-bit          | ~164             |
-  | 5000 Hz   | 13-bit          | ~82              |
+  | Frequency | Auto resolution | Counts / 1% duty | Actual carrier |
+  |-----------|-----------------|------------------|----------------|
+  | 100 Hz    | 17-bit          | ~1310            | 99.97 Hz       |
+  | 440 Hz    | 17-bit          | ~1310            | 440.14 Hz      |
+  | 500 Hz    | 16-bit          | ~655             | 500.00 Hz      |
+  | 1000 Hz   | 15-bit          | ~328             | 1000.00 Hz     |
+  | 2500 Hz   | 14-bit          | ~164             | 2500.00 Hz     |
+  | 5000 Hz   | 13-bit          | ~82              | 5000.00 Hz     |
 
-  Across the whole 100–5000 Hz band the resolution stays ≥ 13-bit, so 1% (and far
+  Across 100–5000 Hz the resolution stays ≥ 10-bit (the floor), so 1% (and far
   smaller) steps always resolve cleanly. Percent → counts mapping:
-  `counts = round(pct/100 * (2^bits − 1))`. `status` reports the live resolution.
+  `counts = round(pct/100 * (2^bits − 1))`. `status` reports both the live
+  resolution and the **actual** emitted carrier (`set` vs `actual` Hz).
 
 See the commented derivation and `computeResolution()` in
 `src/SweepController.h` / `.cpp`.

@@ -33,21 +33,29 @@ public:
   enum class Mode : uint8_t { DUTY, FREQ };
 
   // ---- LEDC hardware constants --------------------------------------------
-  // The LEDC timer divides an 80 MHz source clock. The number of duty counts
-  // available at a given frequency is  counts = LEDC_CLK_HZ / freq, and the
-  // resolution must satisfy  2^bits <= counts. computeResolution() picks the
-  // highest bit count in [RES_BITS_MIN, RES_BITS_MAX] that fits the frequency.
+  // The LEDC timer derives the carrier from an 80 MHz source clock through a
+  // Q10.8 *fractional* divider (8 fractional bits) and a 2^bits counter:
+  //   freq = LEDC_CLK_HZ / (divider * 2^bits),  divider = N/256, N in [256, 2^18).
+  // Because the divider granularity is only 1/256, not every (freq, bits) pair
+  // lands on the requested frequency. At the top of the [10,17] window the miss
+  // can be ~1 Hz: 500 Hz at 17-bit wants divider 312.5, rounds to 313, and emits
+  // 499 Hz. computeResolution() therefore picks the HIGHEST resolution whose
+  // achievable carrier is within RES_FREQ_TOL_HZ of the best the window allows,
+  // trading at most one duty bit for an on-target frequency.
   //
-  //   e.g. at  500 Hz: 80e6/500   = 160,000 counts -> 17-bit (cap)  ~1310 cnt/%
-  //        at 5000 Hz: 80e6/5000  =  16,000 counts -> 13-bit         ~82 cnt/%
+  //   e.g. at  500 Hz: divider exact at 16-bit (625/256) -> 16-bit  ~655 cnt/%
+  //        at 5000 Hz: 80e6/5000 = 16,000 counts          -> 13-bit  ~82 cnt/%
   // Both leave far more than 100 counts per 1%, so 1% steps resolve cleanly.
-  static constexpr uint32_t LEDC_CLK_HZ   = 80000000UL; // LEDC source clock (APB)
-  static constexpr uint8_t  RES_BITS_MAX  = 17;         // highest we allow
-  static constexpr uint8_t  RES_BITS_MIN  = 10;         // spec floor (clean 1% steps)
-  static constexpr uint8_t  LEDC_CHANNEL  = 0;          // LEDC channel 0 (timer 0)
+  static constexpr uint32_t LEDC_CLK_HZ     = 80000000UL; // LEDC source clock (APB)
+  static constexpr uint8_t  RES_BITS_MAX    = 17;         // highest we allow
+  static constexpr uint8_t  RES_BITS_MIN    = 10;         // spec floor (clean 1% steps)
+  static constexpr uint8_t  LEDC_CHANNEL    = 0;          // LEDC channel 0 (timer 0)
+  static constexpr double   RES_FREQ_TOL_HZ = 0.5;        // accept a lower res if it
+                                                          // gets this much closer in Hz
 
-  // Allowed carrier frequency range (Hz). Within this band the auto-selected
-  // resolution is always >= 13-bit, so duty steps stay fine.
+  // Allowed carrier frequency range (Hz). Across this band the accuracy-aware
+  // selection stays >= RES_BITS_MIN (10-bit) -- it may trade duty bits for
+  // frequency accuracy near the top of the band -- so 1% duty steps stay clean.
   static constexpr uint32_t MIN_FREQ_HZ = 100;
   static constexpr uint32_t MAX_FREQ_HZ = 5000;
 
@@ -95,9 +103,15 @@ public:
   // Computed per-step dwell time (ms) for the active mode.
   uint32_t dwellMs() const;
 
-  // Highest LEDC resolution (bits) usable at the given frequency, clamped to
-  // [RES_BITS_MIN, RES_BITS_MAX]. Static so a host tool's math can mirror it.
+  // LEDC resolution (bits) chosen for the given frequency: the highest bit count
+  // in [RES_BITS_MIN, RES_BITS_MAX] whose achievable carrier is within
+  // RES_FREQ_TOL_HZ of the closest the window can reach. Static so a host tool's
+  // math can mirror it.
   static uint8_t computeResolution(uint32_t freqHz);
+
+  // Frequency (Hz) the LEDC hardware will actually emit at the given resolution,
+  // modeling the Q10.8 divider's rounding. Exposed for the same mirroring.
+  static double  achievableFreq(uint32_t freqHz, uint8_t bits);
 
 private:
   // Chokepoint for duty: clamp percent to [0,100], map to counts at the current

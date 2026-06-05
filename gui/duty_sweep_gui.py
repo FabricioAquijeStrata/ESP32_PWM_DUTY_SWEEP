@@ -45,20 +45,38 @@ MAX_FREQ_HZ = 5000
 LEDC_CLK_HZ = 80_000_000
 RES_BITS_MIN = 10
 RES_BITS_MAX = 17
+RES_FREQ_TOL_HZ = 0.5
+
+
+def achievable_freq(freq_hz, bits):
+    """Frequency the LEDC hardware actually emits for (freq_hz, bits).
+
+    Mirrors SweepController::achievableFreq: the timer divider is Q10.8, so the
+    register value N = round(ideal) is clamped to [256, 2^18 - 1] (divider in
+    [1.0, ~1024))."""
+    if freq_hz <= 0:
+        freq_hz = 1
+    ideal = LEDC_CLK_HZ * 256 / (freq_hz * (1 << bits))
+    n = int(ideal + 0.5)                       # round half up, like C lround
+    n = max(256, min(n, (1 << 18) - 1))
+    return LEDC_CLK_HZ * 256 / (n * (1 << bits))
 
 
 def compute_resolution(freq_hz):
-    """Highest LEDC resolution (bits) usable at freq_hz, clamped [10, 17].
+    """LEDC resolution (bits) chosen at freq_hz, clamped [10, 17].
 
-    Identical algorithm to SweepController::computeResolution so the preview
-    reports exactly the resolution the firmware will choose."""
+    Identical algorithm to SweepController::computeResolution: highest resolution
+    whose achievable carrier is within RES_FREQ_TOL_HZ of the closest the window
+    can reach, so the preview reports exactly what the firmware will choose."""
     if freq_hz <= 0:
         freq_hz = 1
-    max_counts = LEDC_CLK_HZ // freq_hz
-    bits = RES_BITS_MIN
-    while bits < RES_BITS_MAX and (1 << (bits + 1)) <= max_counts:
-        bits += 1
-    return bits
+    best_err = min(abs(achievable_freq(freq_hz, b) - freq_hz)
+                   for b in range(RES_BITS_MIN, RES_BITS_MAX + 1))
+    chosen = RES_BITS_MIN
+    for b in range(RES_BITS_MIN, RES_BITS_MAX + 1):
+        if abs(achievable_freq(freq_hz, b) - freq_hz) <= best_err + RES_FREQ_TOL_HZ:
+            chosen = b
+    return chosen
 
 
 def dwell_ms(lo, hi, step, period_ms):
